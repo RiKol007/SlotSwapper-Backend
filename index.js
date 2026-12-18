@@ -35,20 +35,48 @@ app.use(cors({
 }));
 app.use(express.json());
 
+const MONGO_URI = process.env.MONGO_URI;
+
+// Reuse the DB connection between serverless requests
+let cached = global._mongoose;
+if (!cached) cached = global._mongoose = { conn: null, promise: null };
+
+async function connectDB() {
+  if (cached.conn) return cached.conn;
+  if (!MONGO_URI) throw new Error('MONGO_URI is not configured');
+  if (!cached.promise) {
+    cached.promise = mongoose.connect(MONGO_URI, { bufferCommands: false });
+  }
+  try {
+    cached.conn = await cached.promise;
+  } catch (err) {
+    cached.promise = null;
+    throw err;
+  }
+  return cached.conn;
+}
+
+// Connect to the DB before any route runs
+app.use(async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    console.error('Mongo connect error', err);
+    res.status(500).json({ message: 'Database connection failed' });
+  }
+});
+
 // routes
+app.get('/', (req, res) => res.json({ status: 'ok' }));
 app.use('/api/auth', authRoutes);
 app.use('/api/events', eventRoutes);
 app.use('/api', swapRoutes); // swappable-slots, swap-request, swap-response
 
-const PORT = process.env.PORT || 5000;
-const MONGO_URI = process.env.MONGO_URI;
+// Local development only. Vercel uses the exported app.
+if (!process.env.VERCEL) {
+  const PORT = process.env.PORT || 5000;
+  app.listen(PORT, () => console.log('Server running on', PORT));
+}
 
-mongoose.connect(MONGO_URI, { useNewUrlParser: true, useUnifiedTopology: true })
-  .then(()=> {
-    console.log('MongoDB connected');
-    app.listen(PORT, ()=> console.log('Server running on', PORT));
-  })
-  .catch(err=> {
-    console.error('Mongo connect error', err);
-    process.exit(1);
-  });
+module.exports = app;
